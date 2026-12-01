@@ -69,6 +69,10 @@ def parse_args():
     # Runtime options
     parser.add_argument("--no_train", action="store_true", help="Skip training and use a saved model")
     parser.add_argument("--enable_progress_bar", action="store_true")
+    parser.add_argument("--model_file", type=str, default=None,
+                        help="Path to TorchScript model (.pt). If omitted, use the default model.")
+    parser.add_argument("--norm_file", type=str, default=None,
+                        help="Path to normalization statistics (norm_stats.json). If omitted, use the default normalization.")
 
     return parser.parse_args()
 
@@ -177,7 +181,7 @@ def main():
     NETS_DIR.mkdir(parents=True, exist_ok=True)
 
     # Normalization files.
-    feature_stats_out_path = (Path(outDir) / f"feature_stats.json")
+    feature_stats_out_path = (Path(outDir) / f"feature_stats_{end_name}.json")
 
     # --------------------------------------------------
     # Load data
@@ -263,9 +267,12 @@ def main():
         print("\nSaved normalization statistics.")
 
     else:
-        print("\nLoading normalization statistics from nets/...")
-
-        feature_stats_path = (NETS_DIR / f"feature_stats.json")
+        feature_stats_path = (
+            Path(args.norm_file).expanduser().resolve()
+            if args.norm_file is not None
+            else (NETS_DIR / f"feature_stats_default.json")
+        )
+        print(f"Loading normalization stats from: {feature_stats_path}")
 
         if not feature_stats_path.exists():
              raise FileNotFoundError(f"Normalization statistics not found: {feature_stats_path}")
@@ -364,41 +371,37 @@ def main():
         # --------------------------------------------------
         # Export TorchScript
         # --------------------------------------------------
-
         print("\nExporting TorchScript model...")
-
         model = model.to("cpu")
         model.eval()
-
         wrapper_model = comboClassifierTransformerWrapper(model)
         wrapper_model.eval()
-
-        model_file = (Path(outDir) / f"transformer_{end_name}.pt")
-
+        model_path = (Path(outDir) / f"combo_classifier_transformer_{end_name}.pt")
         torchscript_model = torch.jit.script(wrapper_model)
-        torchscript_model.save(model_file)
+        torchscript_model.save(model_path)
+        print("Saved model:", model_path)
 
-        print("Saved model:", model_file)
-
-    # --------------------------------------------------
-    # Inference
-    # --------------------------------------------------
+    # Load model
+    if doTraining:
+        model_file = (Path(outDir) / f"combo_classifier_transformer_{end_name}.pt")
     else:
-        model_file = (NETS_DIR / f"transformer_default.pt")
+        model_file = (
+            Path(args.model_file).expanduser().resolve()
+            if args.model_file is not None
+            else NETS_DIR / "combo_classifier_transformer_default.pt"
+        )
 
     model_file = model_file.resolve()
 
-    print("\nLoading model from:", model_file)
+    print( "Loading model from:", model_file)
 
     if not model_file.exists():
         raise FileNotFoundError(f"Model file not found: {model_file}")
 
-    model = torch.jit.load(str(model_file))
+    model = torch.jit.load(model_file)
     model.eval()
 
-    # --------------------------------------------------
     # Validation inference
-    # --------------------------------------------------
     val_loader_test = DataLoader(val_set, batch_size=1, shuffle=False, collate_fn=collate_fn)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -424,9 +427,7 @@ def main():
 
     print(f"Validation inference took {endT_test - startT_test:.2f} seconds.")
 
-    # --------------------------------------------------
     # Collect predictions
-    # --------------------------------------------------
     all_probs = torch.cat(all_probs, dim=0).view(-1)
     all_labels = torch.cat(all_labels, dim=0).view(-1)
 
